@@ -21,6 +21,26 @@ ninja -C build
 
 See [README.md](README.md) for full setup and [docs/development/development_guide.md](docs/development/development_guide.md) for details.
 
+### Makefile Wrapper
+
+The top-level [Makefile](Makefile) wraps the same commands for interactive use
+(`make` with no target lists everything):
+
+```bash
+make deps       # venv + requirements.txt + fetch_sources.py (destructive)
+make build      # configure (GPU autodetected) + build, into build/
+make install    # install build/dist/rocm into PREFIX (default: ./install)
+make uninstall  # remove what the last make install wrote
+```
+
+Notable knobs: `AMDGPU_FAMILIES` / `AMDGPU_TARGETS` (default: autodetected from
+the KFD topology), `BUILD_DIR`, `PREFIX`, `BUILD_TYPE`, `CMAKE_ARGS`, `CCACHE`,
+and `make -j N`. Note that the autodetected gfx target is passed as
+`THEROCK_AMDGPU_FAMILIES`, since `THEROCK_DIST_AMDGPU_FAMILIES` (required by the
+dist subprojects) defaults from the families, not the targets. The Makefile adds
+no build logic of its own; it is always equivalent to the CMake invocations
+above.
+
 ## Development Workflows
 
 ### Build Directory Layout
