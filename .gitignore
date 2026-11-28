@@ -4,6 +4,8 @@ CMakeFiles
 CMakeScripts
 Testing
 Makefile
+# ...except the hand-written top-level convenience wrapper.
+!/Makefile
 cmake_install.cmake
 install_manifest.txt
 compile_commands.json
