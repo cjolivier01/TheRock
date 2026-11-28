@@ -146,10 +146,48 @@ else
   AMDGPU_SPEC_VALUE = $(call to_cmake_list,$(DETECTED_AMDGPU_TARGETS))
 endif
 
+# The three selection variables are always set together: CMake concatenates
+# THEROCK_AMDGPU_FAMILIES and THEROCK_AMDGPU_TARGETS without deduplicating when
+# inferring the dist bundle name, so a leftover cache value from the other
+# variable fails with "More than one AMDGPU target bundle selected".
 # Quoted because CMake list separators are also shell command separators.
-AMDGPU_CMAKE_ARGS = $(if $(strip $(AMDGPU_SPEC_VALUE)),\
-	-DTHEROCK_AMDGPU_$(AMDGPU_SPEC_KIND)="$(AMDGPU_SPEC_VALUE)" \
-	$(if $(filter TARGETS,$(AMDGPU_SPEC_KIND)),-DTHEROCK_DIST_AMDGPU_FAMILIES="$(AMDGPU_SPEC_VALUE)",),)
+ifeq ($(AMDGPU_SPEC_KIND),FAMILIES)
+  # Dist families default from THEROCK_AMDGPU_FAMILIES, so clearing is enough.
+  AMDGPU_CMAKE_ARGS = $(if $(strip $(AMDGPU_SPEC_VALUE)),\
+	-DTHEROCK_AMDGPU_FAMILIES="$(AMDGPU_SPEC_VALUE)" \
+	-DTHEROCK_AMDGPU_TARGETS= \
+	-DTHEROCK_DIST_AMDGPU_FAMILIES=,)
+else
+  # Dist families never default from THEROCK_AMDGPU_TARGETS; set them to match.
+  AMDGPU_CMAKE_ARGS = $(if $(strip $(AMDGPU_SPEC_VALUE)),\
+	-DTHEROCK_AMDGPU_TARGETS="$(AMDGPU_SPEC_VALUE)" \
+	-DTHEROCK_AMDGPU_FAMILIES= \
+	-DTHEROCK_DIST_AMDGPU_FAMILIES="$(AMDGPU_SPEC_VALUE)",)
+endif
+
+# A knob counts as requested only when it came from the command line or the
+# environment. Makefile defaults are applied when creating a build tree but are
+# never re-applied to an existing one, so a reconfigure cannot silently change
+# a cache that was set up by hand or by an earlier make with other arguments.
+is_requested = $(if $(filter-out default file undefined,$(origin $(1))),1,)
+requested_arg = $(if $(call is_requested,$(1)),$(2),)
+defaulted_arg = $(if $(call is_requested,$(1)),,$(2))
+gpu_requested := $(if $(call is_requested,AMDGPU_FAMILIES)$(call is_requested,AMDGPU_TARGETS),1,)
+
+REQUESTED_CMAKE_ARGS = \
+	$(if $(gpu_requested),$(AMDGPU_CMAKE_ARGS),) \
+	$(call requested_arg,GENERATOR,-G "$(GENERATOR)") \
+	$(call requested_arg,BUILD_TYPE,-DCMAKE_BUILD_TYPE=$(BUILD_TYPE)) \
+	$(call requested_arg,PREFIX,-DCMAKE_INSTALL_PREFIX="$(PREFIX)") \
+	$(call requested_arg,CCACHE,$(CCACHE_CMAKE_ARGS)) \
+	$(CMAKE_ARGS)
+
+DEFAULTED_CMAKE_ARGS = \
+	$(if $(gpu_requested),,$(AMDGPU_CMAKE_ARGS)) \
+	$(call defaulted_arg,GENERATOR,-G "$(GENERATOR)") \
+	$(call defaulted_arg,BUILD_TYPE,-DCMAKE_BUILD_TYPE=$(BUILD_TYPE)) \
+	$(call defaulted_arg,PREFIX,-DCMAKE_INSTALL_PREFIX="$(PREFIX)") \
+	$(call defaulted_arg,CCACHE,$(CCACHE_CMAKE_ARGS))
 
 ################################################################################
 # Setup & dependencies
@@ -207,19 +245,21 @@ gpu-info:
 
 configure:
 	@$(RUN_BUILD_ENV) \
-	if [ -z "$(AMDGPU_SPEC_VALUE)" ]; then \
-		echo "ERROR: no AMDGPU target could be detected on this host." >&2; \
-		echo "       Pass one explicitly, for example:" >&2; \
-		echo "         make build AMDGPU_FAMILIES=gfx110X-all" >&2; \
-		echo "       See cmake/therock_amdgpu_targets.cmake for the available families." >&2; \
-		exit 2; \
+	args=(-B "$(BUILD_DIR)" -S "$(TOPDIR)"); \
+	if [ -f "$(BUILD_DIR)/CMakeCache.txt" ]; then \
+		echo "Reconfiguring $(BUILD_DIR); its existing settings are kept except what this command requests."; \
+		args+=($(REQUESTED_CMAKE_ARGS)); \
+	else \
+		if [ -z "$(AMDGPU_SPEC_VALUE)" ]; then \
+			echo "ERROR: no AMDGPU target could be detected on this host." >&2; \
+			echo "       Pass one explicitly, for example:" >&2; \
+			echo "         make build AMDGPU_FAMILIES=gfx110X-all" >&2; \
+			echo "       See cmake/therock_amdgpu_targets.cmake for the available families." >&2; \
+			exit 2; \
+		fi; \
+		args+=($(DEFAULTED_CMAKE_ARGS) $(REQUESTED_CMAKE_ARGS)); \
 	fi; \
-	cmake -B "$(BUILD_DIR)" -S "$(TOPDIR)" -G "$(GENERATOR)" \
-		-DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
-		-DCMAKE_INSTALL_PREFIX="$(PREFIX)" \
-		$(AMDGPU_CMAKE_ARGS) \
-		$(CCACHE_CMAKE_ARGS) \
-		$(CMAKE_ARGS)
+	cmake "$${args[@]}"
 
 # Configure on demand, leaving an already-configured build tree untouched.
 $(BUILD_DIR)/CMakeCache.txt:
@@ -228,7 +268,15 @@ $(BUILD_DIR)/CMakeCache.txt:
 build: $(BUILD_DIR)/CMakeCache.txt
 	@$(RUN_BUILD_ENV) cmake --build "$(BUILD_DIR)" $(JOBS_FLAG)
 
-world: deps
+# Unlike `make deps`, this skips the destructive source sync when the
+# submodules are already checked out, so it is safe to re-run on a work tree.
+world: venv
+	@set -euo pipefail; \
+	if git -C "$(TOPDIR)" submodule status 2>/dev/null | grep -q '^-'; then \
+		$(MAKE) --no-print-directory sources; \
+	else \
+		echo "Submodules already checked out; skipping fetch_sources.py (run 'make sources' to re-sync)."; \
+	fi
 	@$(MAKE) --no-print-directory configure
 	@$(MAKE) --no-print-directory build
 
@@ -378,6 +426,7 @@ show-config:
 		'AMDGPU selection : $(AMDGPU_SPEC_SOURCE): $(if $(strip $(AMDGPU_SPEC_VALUE)),$(AMDGPU_SPEC_VALUE),<none - set AMDGPU_FAMILIES>)' \
 		'CMake GPU flags  : $(if $(strip $(AMDGPU_CMAKE_ARGS)),$(AMDGPU_CMAKE_ARGS),<none>)' \
 		'Extra CMake args : $(if $(strip $(CMAKE_ARGS)),$(CMAKE_ARGS),<none>)' \
+		'Next configure   : $(if $(wildcard $(BUILD_DIR)/CMakeCache.txt),reconfigure (keeps the settings in $(BUILD_DIR), applies only: $(if $(strip $(REQUESTED_CMAKE_ARGS)),$(strip $(REQUESTED_CMAKE_ARGS)),nothing)),fresh (applies all of the above))' \
 		'ccache           : $(if $(filter 1,$(CCACHE)),enabled,disabled)' \
 		'Parallel jobs    : $(if $(strip $(JOBS)),$(JOBS),<build tool default>)' \
 		'Python           : $(PYTHON)' \
@@ -402,8 +451,11 @@ print_targets:
 		'Build Outputs' \
 		'-------------' \
 		'configure    Configure $(BUILD_DIR) with the selected GPU targets, build type and ccache.' \
+		'             On an existing build tree only the variables named on the command line' \
+		'             are re-applied, so a reconfigure never silently changes its settings.' \
 		'build        Build everything, populating $(DIST_DIR). Configures first if needed.' \
-		'world        deps + configure + build, for a from-scratch tree.' \
+		'world        venv + configure + build, plus sources when the submodules are not' \
+		'             checked out yet. Safe to re-run: it never re-syncs existing sources.' \
 		'dist         Build only the distribution directories (--target dist).' \
 		'artifacts    Build the artifact directories and manifests (--target artifacts).' \
 		'build-tests  Build the test binaries without running them.' \
@@ -443,6 +495,8 @@ print_targets:
 		'---------' \
 		'AMDGPU_FAMILIES  Target families, e.g. gfx110X-all (see cmake/therock_amdgpu_targets.cmake).' \
 		'AMDGPU_TARGETS   Explicit gfx targets, e.g. gfx1100. Both default to autodetection.' \
+		'                 Selecting more than one also needs a bundle name, e.g.' \
+		'                 CMAKE_ARGS=-DTHEROCK_AMDGPU_DIST_BUNDLE_NAME=mybundle.' \
 		'BUILD_DIR        Build tree (default: build).      BUILD_TYPE   CMAKE_BUILD_TYPE (default: $(BUILD_TYPE)).' \
 		'PREFIX           Install prefix (default: $(PREFIX)).' \
 		'CMAKE_ARGS       Extra configure flags, e.g. -DTHEROCK_ENABLE_ALL=OFF -DTHEROCK_ENABLE_HIPIFY=ON.' \

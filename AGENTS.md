@@ -35,11 +35,22 @@ make uninstall  # remove what the last make install wrote
 
 Notable knobs: `AMDGPU_FAMILIES` / `AMDGPU_TARGETS` (default: autodetected from
 the KFD topology), `BUILD_DIR`, `PREFIX`, `BUILD_TYPE`, `CMAKE_ARGS`, `CCACHE`,
-and `make -j N`. Note that the autodetected gfx target is passed as
-`THEROCK_AMDGPU_FAMILIES`, since `THEROCK_DIST_AMDGPU_FAMILIES` (required by the
-dist subprojects) defaults from the families, not the targets. The Makefile adds
-no build logic of its own; it is always equivalent to the CMake invocations
-above.
+and `make -j N`. On an existing build tree, only the variables named on that
+command line are re-applied, so a reconfigure never silently changes a cache
+configured earlier or by hand.
+
+Two AMDGPU selection gotchas the Makefile encodes, which also apply to plain
+`cmake` invocations:
+
+- `THEROCK_DIST_AMDGPU_FAMILIES` (required by the dist subprojects) defaults
+  from `THEROCK_AMDGPU_FAMILIES` only, never from `THEROCK_AMDGPU_TARGETS`.
+  Configuring with targets alone fails at the first dist subproject.
+- `therock_validate_amdgpu_targets()` infers the dist bundle name from
+  `THEROCK_AMDGPU_FAMILIES` + `THEROCK_AMDGPU_TARGETS` concatenated without
+  deduplication, so re-running `cmake` with families over a cache that already
+  holds the same value in targets fails with "More than one AMDGPU target
+  bundle selected (gfxNNNN;gfxNNNN)". Always set the three variables together
+  (clearing the unused ones) rather than adding one to an existing cache.
 
 ## Development Workflows
 
