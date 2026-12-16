@@ -248,6 +248,22 @@ configure:
 	args=(-B "$(BUILD_DIR)" -S "$(TOPDIR)"); \
 	if [ -f "$(BUILD_DIR)/CMakeCache.txt" ]; then \
 		echo "Reconfiguring $(BUILD_DIR); its existing settings are kept except what this command requests."; \
+		fam=$$(sed -n 's/^THEROCK_AMDGPU_FAMILIES:[^=]*=//p' "$(BUILD_DIR)/CMakeCache.txt" | head -1); \
+		tgt=$$(sed -n 's/^THEROCK_AMDGPU_TARGETS:[^=]*=//p' "$(BUILD_DIR)/CMakeCache.txt" | head -1); \
+		bundle=$$(sed -n 's/^THEROCK_AMDGPU_DIST_BUNDLE_NAME:[^=]*=//p' "$(BUILD_DIR)/CMakeCache.txt" | head -1); \
+		if [ -z "$(gpu_requested)" ] && [ -n "$$fam" ] && [ -n "$$tgt" ] && [ -z "$$bundle" ]; then \
+			if [ "$$fam" = "$$tgt" ]; then \
+				echo "Repairing the cache: THEROCK_AMDGPU_FAMILIES and THEROCK_AMDGPU_TARGETS both hold '$$fam', which CMake reads as two dist bundles. Clearing the targets copy."; \
+				args+=(-DTHEROCK_AMDGPU_TARGETS=); \
+			else \
+				echo "ERROR: $(BUILD_DIR)/CMakeCache.txt sets both THEROCK_AMDGPU_FAMILIES ('$$fam') and THEROCK_AMDGPU_TARGETS ('$$tgt')," >&2; \
+				echo "       so CMake cannot infer a dist bundle name. Keep one of them:" >&2; \
+				echo "         make configure BUILD_DIR=$(BUILD_DIR) AMDGPU_FAMILIES=$$fam" >&2; \
+				echo "         make configure BUILD_DIR=$(BUILD_DIR) AMDGPU_TARGETS=$$tgt" >&2; \
+				echo "       or keep both with CMAKE_ARGS=-DTHEROCK_AMDGPU_DIST_BUNDLE_NAME=<name>." >&2; \
+				exit 2; \
+			fi; \
+		fi; \
 		args+=($(REQUESTED_CMAKE_ARGS)); \
 	else \
 		if [ -z "$(AMDGPU_SPEC_VALUE)" ]; then \
