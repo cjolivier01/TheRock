@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PREFIX="${PREFIX:-${ROCM_PATH:-$HOME/.local/rocm}}"
+exec make -C "$(dirname -- "${BASH_SOURCE[0]}")" AMDGPU_FAMILIES='gfx1200;gfx1103' PREFIX="$PREFIX" "$@"
